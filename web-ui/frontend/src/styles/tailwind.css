@@ -2,6 +2,9 @@
 @tailwind components;
 @tailwind utilities;
 
+body {
+    font-family: "Microsoft YaHei", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+}
 
 button {
     border: none;
@@ -61,6 +64,58 @@ button {
 }
 .ant-pro-layout-content {
     padding: 0 !important;
+}
+
+.retrieval-panel .ant-card,
+.retrieval-panel .ant-collapse,
+.retrieval-panel .ant-collapse-content,
+.retrieval-panel .ant-collapse-header {
+    background-color: #0b1220 !important;
+    border-color: #1e293b !important;
+    color: #cbd5f5 !important;
+}
+
+.retrieval-panel .ant-card-head,
+.retrieval-panel .ant-card-body,
+.retrieval-panel .ant-collapse-content-box {
+    background-color: #0b1220 !important;
+    color: #cbd5f5 !important;
+}
+
+.retrieval-panel .ant-typography,
+.retrieval-panel .ant-typography-secondary,
+.retrieval-panel .ant-collapse-header-text,
+.retrieval-panel .ant-badge-count,
+.retrieval-panel .ant-tag {
+    color: #cbd5f5 !important;
+}
+
+.retrieval-panel .ant-tag,
+.retrieval-panel .ant-tag-blue,
+.retrieval-panel .ant-tag-geekblue,
+.retrieval-panel .ant-tag-volcano,
+.retrieval-panel .ant-tag-orange,
+.retrieval-panel .ant-tag-green {
+    background-color: #0f172a !important;
+    border-color: #1e293b !important;
+}
+
+.retrieval-panel .ant-tag-blue,
+.retrieval-panel .ant-tag-geekblue {
+    background-color: #1e3a8a !important;
+    border-color: #1e3a8a !important;
+    color: #ffffff !important;
+}
+
+.retrieval-panel .ant-tag-volcano,
+.retrieval-panel .ant-tag-orange {
+    background-color: #ea580c !important;
+    border-color: #ea580c !important;
+    color: #ffffff !important;
+}
+
+.retrieval-panel .ant-collapse-item {
+    border-color: #1e293b !important;
 }
 
 /* 增大菜单字号 */

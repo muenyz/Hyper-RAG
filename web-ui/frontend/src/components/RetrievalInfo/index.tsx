@@ -37,7 +37,7 @@ const RetrievalInfo = ({
         <Space>
           <NodeIndexOutlined className="text-blue-500" />
           <Text strong>{entity.entity_name}</Text>
-          <Tag color="blue">{entity.entity_type}</Tag>
+          <Tag color="geekblue">{entity.entity_type}</Tag>
         </Space>
       }
     >
@@ -89,12 +89,12 @@ const RetrievalInfo = ({
           <div className="mt-1">
             {Array.isArray(hyperedge.entity_set) ? (
               hyperedge.entity_set.map((entity, idx) => (
-                <Tag key={idx} color="green" className="mb-1">
+                <Tag key={idx} color="blue" className="mb-1">
                   {entity}
                 </Tag>
               ))
             ) : (
-              <Tag color="green">{hyperedge.entity_set}</Tag>
+              <Tag color="blue">{hyperedge.entity_set}</Tag>
             )}
           </div>
         </div>
@@ -121,7 +121,7 @@ const RetrievalInfo = ({
         <div className="flex justify-between items-center">
           <span>
             <Text type="secondary">{t('retrieval.weight')}: </Text>
-            <Tag color="orange">{hyperedge.weight || 0}</Tag>
+            <Tag color="volcano">{hyperedge.weight || 0}</Tag>
           </span>
           <span>
             <Text type="secondary">{t('retrieval.relevance')}: </Text>

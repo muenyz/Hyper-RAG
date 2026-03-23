@@ -595,6 +595,21 @@ async def process_message(msg: Message):
         return {"response": str(e)} 
     return {"response": response_message}
 
+@app.post("/process_message_stream")
+async def process_message_stream(msg: Message):
+    user_message = msg.message
+
+    async def event_stream():
+        try:
+            async for chunk in get_hyperrag_llm_stream_func(prompt=user_message):
+                payload = {"type": "chunk", "content": chunk}
+                yield json.dumps(payload, ensure_ascii=False) + "\n"
+        except Exception as e:
+            payload = {"type": "error", "message": str(e)}
+            yield json.dumps(payload, ensure_ascii=False) + "\n"
+
+    return StreamingResponse(event_stream(), media_type="application/x-ndjson")
+
 # HyperRAG 问答相关接口
 
 class DocumentModel(BaseModel):

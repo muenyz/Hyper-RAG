@@ -10,8 +10,6 @@ import {
     MessageCircle,
     Send,
     Plus,
-    User,
-    Bot,
     Trash2,
     RotateCcw,
     Loader2,
@@ -32,6 +30,26 @@ import { SERVER_URL } from '../../utils'
 import RetrievalInfo from '../../components/RetrievalInfo'
 import RetrievalHyperGraph from '../../components/RetrievalHyperGraph'
 
+const UserGlyph = ({ className = 'w-5 h-5 text-cyan-300' }) => (
+    <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="1.6">
+        <circle cx="12" cy="8" r="3.5" />
+        <path d="M4 19.5c2.2-3.5 13.8-3.5 16 0" />
+        <path d="M3 4.5l3 0" />
+        <path d="M18 4.5l3 0" />
+    </svg>
+)
+
+const AiGlyph = ({ className = 'w-5 h-5 text-blue-300' }) => (
+    <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="1.6">
+        <path d="M7 7h10v10H7z" />
+        <path d="M4 12h3" />
+        <path d="M17 12h3" />
+        <path d="M12 4v3" />
+        <path d="M12 17v3" />
+        <path d="M9.5 9.5h5v5h-5z" />
+    </svg>
+)
+
 const HyperRAGHome = () => {
     // State
     const [conversations, setConversations] = useState([])
@@ -41,6 +59,7 @@ const HyperRAGHome = () => {
     const [activePromptActions, setActivePromptActions] = useState([])
     const [isLoading, setIsLoading] = useState(false)
     const messagesEndRef = useRef(null)
+    const messageIdRef = useRef(0)
 
     // Storage keys
     const STORAGE_KEYS = {
@@ -49,7 +68,7 @@ const HyperRAGHome = () => {
     }
 
     const allModes = [
-        { value: 'llm', label: '快速', icon: Bot, color: 'bg-yellow-500' },
+        { value: 'llm', label: '快速', icon: AiGlyph, color: 'bg-yellow-500' },
         { value: 'hyper', label: '思考', icon: Zap, color: 'bg-purple-500' },
     ]
 
@@ -73,10 +92,10 @@ const HyperRAGHome = () => {
     }
 
     const buildPrompt = (userMessage) => {
-        const selectedPrompts = ['请给出领域专业的可执行方案报告。']
-            // promptActions
-            // .filter(action => activePromptActions.includes(action.id))
-            // .map(action => action.prompt)
+        const selectedPrompts = 
+            promptActions
+            .filter(action => activePromptActions.includes(action.id))
+            .map(action => action.prompt)
 
         if (selectedPrompts.length === 0) {
             return userMessage
@@ -109,12 +128,34 @@ ${userMessage}`
 
             if (savedConversations) {
                 const parsed = JSON.parse(savedConversations)
-                setConversations(parsed)
+                const usedIds = new Set()
+                const normalized = parsed.map((conv) => {
+                    const normalizedMessages = (conv.messages || []).map((msg, index) => {
+                        const baseId = msg.id ?? `${Date.now()}-${index}`
+                        let nextId = String(baseId)
+                        let suffix = 0
+                        while (usedIds.has(nextId)) {
+                            suffix += 1
+                            nextId = `${baseId}-${suffix}`
+                        }
+                        usedIds.add(nextId)
+                        return {
+                            ...msg,
+                            id: nextId
+                        }
+                    })
+                    return {
+                        ...conv,
+                        messages: normalizedMessages
+                    }
+                })
 
-                if (savedActiveId && parsed.find((c) => c.id === savedActiveId)) {
+                setConversations(normalized)
+
+                if (savedActiveId && normalized.find((c) => c.id === savedActiveId)) {
                     setActiveConversationId(savedActiveId)
-                } else if (parsed.length > 0) {
-                    setActiveConversationId(parsed[0].id)
+                } else if (normalized.length > 0) {
+                    setActiveConversationId(normalized[0].id)
                 }
             } else {
                 // Create default conversation
@@ -163,8 +204,10 @@ ${userMessage}`
     const activeConversation = conversations.find(c => c.id === activeConversationId)
 
     const addMessage = (content, role, extraData = null) => {
+        messageIdRef.current += 1
+        const uniqueId = `${Date.now()}-${messageIdRef.current}`
         const newMessage = {
-            id: Date.now(),
+            id: uniqueId,
             content,
             role,
             timestamp: new Date(),
@@ -233,7 +276,11 @@ ${userMessage}`
                 if (line.trim()) {
                     try {
                         const data = JSON.parse(line)
-                        onChunk(data)
+                        try {
+                            onChunk(data)
+                        } catch (handlerError) {
+                            console.error('Stream handler error:', handlerError)
+                        }
                     } catch (e) {
                         console.error('JSON parse error:', e)
                     }
@@ -310,7 +357,7 @@ ${userMessage}`
     }
 
     const queryFastMode = async (question) => {
-        const response = await fetch(`${SERVER_URL}/process_message`, {
+        const response = await fetch(`${SERVER_URL}/process_message_stream`, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
@@ -324,11 +371,26 @@ ${userMessage}`
             throw new Error(`网络错误: ${response.status}`)
         }
 
-        const data = await response.json()
+        const reader = response.body.getReader()
+        let accumulatedResponse = ""
+
+        await readStream(reader, (data) => {
+            if (data.type === 'chunk') {
+                const chunk = data.content || ""
+                accumulatedResponse += chunk
+                updateLastMessage(accumulatedResponse, {
+                    entities: [],
+                    hyperedges: [],
+                    text_units: []
+                })
+            } else if (data.type === 'error') {
+                throw new Error(data.message || '请求失败')
+            }
+        })
 
         return {
             success: true,
-            response: data.response || ''
+            response: accumulatedResponse
         }
     }
 
@@ -400,6 +462,32 @@ ${userMessage}`
     }, [])
 
     useEffect(() => {
+        const lastError = sessionStorage.getItem('hyperrag_last_error')
+        if (lastError) {
+            console.error('Recovered last error before reload:', lastError)
+            sessionStorage.removeItem('hyperrag_last_error')
+        }
+
+        const handleError = (event) => {
+            const message = event?.error?.stack || event?.message || 'Unknown error'
+            sessionStorage.setItem('hyperrag_last_error', message)
+        }
+
+        const handleRejection = (event) => {
+            const message = event?.reason?.stack || event?.reason || 'Unhandled rejection'
+            sessionStorage.setItem('hyperrag_last_error', String(message))
+        }
+
+        window.addEventListener('error', handleError)
+        window.addEventListener('unhandledrejection', handleRejection)
+
+        return () => {
+            window.removeEventListener('error', handleError)
+            window.removeEventListener('unhandledrejection', handleRejection)
+        }
+    }, [])
+
+    useEffect(() => {
         if (conversations.length > 0) {
             saveToStorage()
         }
@@ -416,19 +504,19 @@ ${userMessage}`
     }, [activeConversation?.messages, isLoading])
 
     return (
-        <div className="flex bg-gray-50">
+        <div className="flex bg-gradient-to-br from-slate-950 via-slate-950 to-blue-950 text-slate-100">
             {/* Sidebar */}
-            <div className="w-52 bg-gray-100 border-r border-gray-200 flex flex-col">
+            <div className="w-56 bg-slate-900/90 border-r border-slate-800/80 shadow-[inset_-1px_0_0_rgba(30,41,59,0.6)] flex flex-col">
 
                 {/* Mode Selector */}
             
                 
                 {/* Header */}
-                <Separator className="my-3" />
-                <div className="p-4 border-b border-gray-200">
+                <Separator className="my-3 bg-slate-800/80" />
+                <div className="p-4 border-b border-slate-800/80">
                     <Button
                         onClick={createNewConversation}
-                        className="w-full"
+                        className="w-full border border-blue-500/70 !bg-blue-900/30 !text-blue-100 hover:!bg-blue-800/40"
                         variant="outline"
                     >
                         <Plus className="w-4 h-4 mr-2" />
@@ -442,16 +530,16 @@ ${userMessage}`
                         {conversations.map((conv) => (
                             <div
                                 key={conv.id}
-                                className={`group p-1 rounded-lg cursor-pointer transition-colors ${activeConversationId === conv.id
-                                    ? 'bg-blue-50 border border-blue-200'
-                                    : 'hover:bg-gray-50'
+                                className={`group p-1 rounded-lg cursor-pointer transition-colors border ${activeConversationId === conv.id
+                                    ? 'bg-blue-900/40 border-blue-700/60'
+                                    : 'border-transparent hover:bg-slate-800/60'
                                     }`}
                                 onClick={() => setActiveConversationId(conv.id)}
                             >
                                 <div className="flex items-center justify-between">
                                     <div className="flex items-center space-x-2 flex-1 min-w-0">
-                                        <MessageCircle className="w-4 h-4 text-gray-500" />
-                                        <span className="text-sm font-medium text-gray-900 truncate">
+                                        <MessageCircle className="w-4 h-4 text-slate-400" />
+                                        <span className="text-sm font-medium text-slate-100 truncate">
                                             {conv.title}
                                         </span>
                                     </div>
@@ -474,11 +562,11 @@ ${userMessage}`
                 </ScrollArea>
 
                 {/* Controls */}
-                <div className="p-4 border-t border-gray-200 space-y-4">
+                <div className="p-4 border-t border-slate-800/80 space-y-4">
                     <Button
                         variant="outline"
                         onClick={clearAllChats}
-                        className="w-full"
+                        className="w-full border border-slate-600 !bg-slate-800/40 !text-slate-100 hover:!bg-slate-700/50"
                     >
                         <RotateCcw className="w-4 h-4 mr-2" />
                         删除所有对话
@@ -510,19 +598,21 @@ ${userMessage}`
 
                 {/* Chat Area */}
                 <div className="flex-1 flex flex-col">
-                    <div className="text-center text-3xl font-semibold text-gray-900 py-4">
-                        地热勘探方案智能生成工具
+                    <div className="text-center text-3xl font-semibold text-blue-100 py-4 border-b border-slate-800/70 bg-slate-950/40">
+                        地热大模型
                     </div>
                     {/* Messages */}
-                    <ScrollArea className="p-4 pb-0 h-[calc(100vh-254px)] bg-white">
+                    <ScrollArea className="p-4 pb-0 h-[calc(100vh-254px)] bg-slate-950/40">
                         {activeConversation?.messages.length === 0 ? (
                             <div className="flex-1 flex items-center justify-center mt-20">
                                 <div className="text-center">
-                                    <Bot className="w-16 h-16 text-gray-400 mx-auto mb-4" />
-                                    <h3 className="text-lg font-medium text-gray-900 mb-2">
-                                        欢迎使用地热勘探方案智能生成工具
+                                    <div className="mx-auto mb-4 text-slate-400">
+                                        <AiGlyph />
+                                    </div>
+                                    <h3 className="text-lg font-medium text-slate-100 mb-2">
+                                        欢迎使用地热大模型
                                     </h3>
-                                    <p className="text-gray-500 max-w-md">
+                                    <p className="text-slate-400 max-w-md">
                                         请询问关于您知识库的任何问题。
                                     </p>
                                 </div>
@@ -535,21 +625,21 @@ ${userMessage}`
                                         const showRetrieval = message.role === 'hyper';
 
                                         return (
-                                            <div key={message.id + message.content}
+                                            <div key={message.id}
                                                 ref={isLastMessage ? messagesEndRef : null}
                                                 className="flex space-x-4"
                                             >
-                                            <Avatar>
+                                            <Avatar className="bg-slate-900">
                                                 {message.role === 'user' ? (
-                                                    <AvatarFallback>
-                                                        <User className="w-5 h-5" />
+                                                    <AvatarFallback className="bg-slate-900">
+                                                        <UserGlyph className="w-5 h-5 text-cyan-300" />
                                                     </AvatarFallback>
                                                 ) : (
-                                                    <AvatarFallback>
+                                                    <AvatarFallback className="bg-slate-900">
                                                         {message.isCompare ? (
-                                                            <GitCompare className="w-5 h-5" />
+                                                            <GitCompare className="w-5 h-5 text-blue-300" />
                                                         ) : (
-                                                            <Bot className="w-5 h-5" />
+                                                            <AiGlyph className="w-5 h-5 text-blue-300" />
                                                         )}
                                                     </AvatarFallback>
                                                 )}
@@ -557,10 +647,10 @@ ${userMessage}`
 
                                             <div className="flex-1 space-y-2">
                                                 <div className="flex items-center space-x-2">
-                                                    <span className="font-medium text-gray-900">
+                                                    <span className="font-medium text-slate-100">
                                                         {message.isCompare ? '对比分析' : getModeLabel(message.role)}
                                                     </span>
-                                                    <span className="text-xs text-gray-500">
+                                                    <span className="text-xs text-slate-400">
                                                         {new Date(message.timestamp).toLocaleTimeString()}
                                                     </span>
                                                 </div>
@@ -569,57 +659,57 @@ ${userMessage}`
                                                     /* 对比模式的消息展示 */
                                                     <div className="grid grid-cols-2 gap-4">
                                                         {/* 模式1结果 */}
-                                                        <div className="flex flex-col bg-blue-50 border border-blue-200 rounded-lg p-4">
+                                                        <div className="flex flex-col bg-slate-900 border border-slate-700 rounded-lg p-4">
                                                             <div className="flex items-center space-x-2 mb-3">
                                                                 <div className="flex items-center space-x-2">
                                                                     {(() => {
                                                                         const mode = allModes.find(m => m.value === message.compareResults.mode1.mode)
-                                                                        const IconComponent = mode?.icon || Bot
+                                                                        const IconComponent = mode?.icon || AiGlyph
                                                                         return <IconComponent className="w-4 h-4" />
                                                                     })()}
-                                                                    <span className="font-medium text-blue-800">
+                                                                    <span className="font-medium text-slate-100">
                                                                         {message.compareResults.mode1.name}
                                                                     </span>
                                                                 </div>
                                                                 {!message.compareResults.mode1.success && (
-                                                                    <span className="text-xs text-red-500">失败</span>
+                                                                    <span className="text-xs text-red-400">失败</span>
                                                                 )}
                                                             </div>
 
                                                             <div className="flex-1 flex flex-col">
-                                                                <div className="flex-1 prose prose-sm">
+                                                                <div className="flex-1 prose prose-sm prose-invert">
                                                                     <ReactMarkdown
                                                                         remarkPlugins={[remarkGfm, remarkMath]}
                                                                         rehypePlugins={[rehypeRaw, rehypeKatex]}
                                                                         components={{
                                                                             p: ({ children }) => <p className="mb-2 last:mb-0">{children}</p>,
                                                                             code: ({ children, className }) => (
-                                                                                <code className={`${className} bg-blue-100 px-1 rounded`}>
+                                                                                <code className={`${className} bg-slate-800 px-1 rounded`}>
                                                                                     {children}
                                                                                 </code>
                                                                             ),
                                                                             pre: ({ children }) => (
-                                                                                <pre className="bg-blue-100 p-3 rounded-md overflow-x-auto">
+                                                                                <pre className="bg-slate-800 p-3 rounded-md overflow-x-auto">
                                                                                     {children}
                                                                                 </pre>
                                                                             ),
                                                                             table: ({ children }) => (
                                                                                 <div className="overflow-x-auto my-4">
-                                                                                    <table className="min-w-full divide-y divide-gray-200 border border-gray-200">
+                                                                                    <table className="min-w-full divide-y divide-slate-700 border border-slate-700">
                                                                                         {children}
                                                                                     </table>
                                                                                 </div>
                                                                             ),
-                                                                            thead: ({ children }) => <thead className="bg-gray-50">{children}</thead>,
+                                                                            thead: ({ children }) => <thead className="bg-slate-800">{children}</thead>,
                                                                             th: ({ children }) => (
-                                                                                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider border-b border-gray-200">
+                                                                                <th className="px-6 py-3 text-left text-xs font-medium text-slate-300 uppercase tracking-wider border-b border-slate-700">
                                                                                     {children}
                                                                                 </th>
                                                                             ),
-                                                                            tbody: ({ children }) => <tbody className="bg-white divide-y divide-gray-200">{children}</tbody>,
+                                                                            tbody: ({ children }) => <tbody className="bg-slate-900 divide-y divide-slate-800">{children}</tbody>,
                                                                             tr: ({ children }) => <tr>{children}</tr>,
                                                                             td: ({ children }) => (
-                                                                                <td className="px-6 py-4 whitespace-pre-wrap text-sm text-gray-500 border-b border-gray-200">
+                                                                                <td className="px-6 py-4 whitespace-pre-wrap text-sm text-slate-300 border-b border-slate-800">
                                                                                     {children}
                                                                                 </td>
                                                                             ),
@@ -636,6 +726,7 @@ ${userMessage}`
                                                                             hyperedges={message.compareResults.mode1.hyperedges || []}
                                                                             textUnits={message.compareResults.mode1.text_units || []}
                                                                             mode={message.compareResults.mode1.mode}
+                                                                            className="retrieval-panel"
                                                                         />
 
                                                                         {/* {((message.compareResults.mode1.entities && message.compareResults.mode1.entities.length > 0) ||
@@ -656,57 +747,57 @@ ${userMessage}`
                                                         </div>
 
                                                         {/* 模式2结果 */}
-                                                        <div className="flex flex-col bg-green-50 border border-green-200 rounded-lg p-4">
+                                                        <div className="flex flex-col bg-slate-900 border border-slate-700 rounded-lg p-4">
                                                             <div className="flex items-center space-x-2 mb-3">
                                                                 <div className="flex items-center space-x-2">
                                                                     {(() => {
                                                                         const mode = allModes.find(m => m.value === message.compareResults.mode2.mode)
-                                                                        const IconComponent = mode?.icon || Bot
+                                                                        const IconComponent = mode?.icon || AiGlyph
                                                                         return <IconComponent className="w-4 h-4" />
                                                                     })()}
-                                                                    <span className="font-medium text-green-800">
+                                                                    <span className="font-medium text-slate-100">
                                                                         {message.compareResults.mode2.name}
                                                                     </span>
                                                                 </div>
                                                                 {!message.compareResults.mode2.success && (
-                                                                    <span className="text-xs text-red-500">失败</span>
+                                                                    <span className="text-xs text-red-400">失败</span>
                                                                 )}
                                                             </div>
 
                                                             <div className="flex-1 flex flex-col">
-                                                                <div className="flex-1 prose prose-sm">
+                                                                <div className="flex-1 prose prose-sm prose-invert">
                                                                     <ReactMarkdown
                                                                         remarkPlugins={[remarkGfm, remarkMath]}
                                                                         rehypePlugins={[rehypeRaw, rehypeKatex]}
                                                                         components={{
                                                                             p: ({ children }) => <p className="mb-2 last:mb-0">{children}</p>,
                                                                             code: ({ children, className }) => (
-                                                                                <code className={`${className} bg-blue-100 px-1 rounded`}>
+                                                                                <code className={`${className} bg-slate-800 px-1 rounded`}>
                                                                                     {children}
                                                                                 </code>
                                                                             ),
                                                                             pre: ({ children }) => (
-                                                                                <pre className="bg-blue-100 p-3 rounded-md overflow-x-auto">
+                                                                                <pre className="bg-slate-800 p-3 rounded-md overflow-x-auto">
                                                                                     {children}
                                                                                 </pre>
                                                                             ),
                                                                             table: ({ children }) => (
                                                                                 <div className="overflow-x-auto my-4">
-                                                                                    <table className="min-w-full divide-y divide-gray-200 border border-gray-200">
+                                                                                    <table className="min-w-full divide-y divide-slate-700 border border-slate-700">
                                                                                         {children}
                                                                                     </table>
                                                                                 </div>
                                                                             ),
-                                                                            thead: ({ children }) => <thead className="bg-gray-50">{children}</thead>,
+                                                                            thead: ({ children }) => <thead className="bg-slate-800">{children}</thead>,
                                                                             th: ({ children }) => (
-                                                                                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider border-b border-gray-200">
+                                                                                <th className="px-6 py-3 text-left text-xs font-medium text-slate-300 uppercase tracking-wider border-b border-slate-700">
                                                                                     {children}
                                                                                 </th>
                                                                             ),
-                                                                            tbody: ({ children }) => <tbody className="bg-white divide-y divide-gray-200">{children}</tbody>,
+                                                                            tbody: ({ children }) => <tbody className="bg-slate-900 divide-y divide-slate-800">{children}</tbody>,
                                                                             tr: ({ children }) => <tr>{children}</tr>,
                                                                             td: ({ children }) => (
-                                                                                <td className="px-6 py-4 whitespace-pre-wrap text-sm text-gray-500 border-b border-gray-200">
+                                                                                <td className="px-6 py-4 whitespace-pre-wrap text-sm text-slate-300 border-b border-slate-800">
                                                                                     {children}
                                                                                 </td>
                                                                             ),
@@ -723,6 +814,7 @@ ${userMessage}`
                                                                             hyperedges={message.compareResults.mode2.hyperedges || []}
                                                                             textUnits={message.compareResults.mode2.text_units || []}
                                                                             mode={message.compareResults.mode2.mode}
+                                                                            className="retrieval-panel"
                                                                         />
 
                                                                         {/* {((message.compareResults.mode2.entities && message.compareResults.mode2.entities.length > 0) ||
@@ -744,46 +836,46 @@ ${userMessage}`
                                                     </div>
                                                 ) : (
                                                     /* 单模式的消息展示（原有逻辑） */
-                                                    <div className={`rounded-lg p-4 ${message.role === 'user'
-                                                        ? 'bg-blue-50 border border-blue-200'
-                                                        : 'bg-gray-50 border border-gray-200'
-                                                        }`}>
+                                                        <div className={`rounded-lg p-4 border ${message.role === 'user'
+                                                            ? 'bg-blue-950/30 border-blue-900/60'
+                                                            : 'bg-slate-900/70 border-slate-700/80'
+                                                            }`}>
                                                         {message.role !== 'user' ? (
                                                             showRetrieval ? (
                                                                 <div className='flex'>
-                                                                    <div className="flex-1 prose prose-sm z-0">
+                                                                    <div className="flex-1 prose prose-sm prose-invert z-0">
                                                                         <ReactMarkdown
                                                                             remarkPlugins={[remarkGfm, remarkMath]}
                                                                             rehypePlugins={[rehypeRaw, rehypeKatex]}
                                                                             components={{
                                                                                 p: ({ children }) => <p className="mb-2 last:mb-0">{children}</p>,
                                                                                 code: ({ children, className }) => (
-                                                                                    <code className={`${className} bg-blue-100 px-1 rounded`}>
+                                                                                    <code className={`${className} bg-slate-800 px-1 rounded`}>
                                                                                         {children}
                                                                                     </code>
                                                                                 ),
                                                                                 pre: ({ children }) => (
-                                                                                    <pre className="bg-blue-100 p-3 rounded-md overflow-x-auto">
+                                                                                    <pre className="bg-slate-800 p-3 rounded-md overflow-x-auto">
                                                                                         {children}
                                                                                     </pre>
                                                                                 ),
                                                                                 table: ({ children }) => (
                                                                                     <div className="overflow-x-auto my-4">
-                                                                                        <table className="min-w-full divide-y divide-gray-200 border border-gray-200">
+                                                                                        <table className="min-w-full divide-y divide-slate-700 border border-slate-700">
                                                                                             {children}
                                                                                         </table>
                                                                                     </div>
                                                                                 ),
-                                                                                thead: ({ children }) => <thead className="bg-gray-50">{children}</thead>,
+                                                                                thead: ({ children }) => <thead className="bg-slate-800">{children}</thead>,
                                                                                 th: ({ children }) => (
-                                                                                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider border-b border-gray-200">
+                                                                                    <th className="px-6 py-3 text-left text-xs font-medium text-slate-300 uppercase tracking-wider border-b border-slate-700">
                                                                                         {children}
                                                                                     </th>
                                                                                 ),
-                                                                                tbody: ({ children }) => <tbody className="bg-white divide-y divide-gray-200">{children}</tbody>,
+                                                                                tbody: ({ children }) => <tbody className="bg-slate-900 divide-y divide-slate-800">{children}</tbody>,
                                                                                 tr: ({ children }) => <tr>{children}</tr>,
                                                                                 td: ({ children }) => (
-                                                                                    <td className="px-6 py-4 whitespace-pre-wrap text-sm text-gray-500 border-b border-gray-200">
+                                                                                    <td className="px-6 py-4 whitespace-pre-wrap text-sm text-slate-300 border-b border-slate-800">
                                                                                         {children}
                                                                                     </td>
                                                                                 ),
@@ -798,6 +890,7 @@ ${userMessage}`
                                                                             hyperedges={message.hyperedges || []}
                                                                             textUnits={message.text_units || []}
                                                                             mode={message.role}
+                                                                            className="retrieval-panel"
                                                                         />
 
                                                                         {((message.entities && message.entities.length > 0) ||
@@ -815,39 +908,39 @@ ${userMessage}`
                                                                     </div>
                                                                 </div>
                                                             ) : (
-                                                                <div className="prose prose-sm z-0">
+                                                                <div className="prose prose-sm prose-invert z-0">
                                                                     <ReactMarkdown
                                                                         remarkPlugins={[remarkGfm, remarkMath]}
                                                                         rehypePlugins={[rehypeRaw, rehypeKatex]}
                                                                         components={{
                                                                             p: ({ children }) => <p className="mb-2 last:mb-0">{children}</p>,
                                                                             code: ({ children, className }) => (
-                                                                                <code className={`${className} bg-blue-100 px-1 rounded`}>
+                                                                                <code className={`${className} bg-slate-800 px-1 rounded`}>
                                                                                     {children}
                                                                                 </code>
                                                                             ),
                                                                             pre: ({ children }) => (
-                                                                                <pre className="bg-blue-100 p-3 rounded-md overflow-x-auto">
+                                                                                <pre className="bg-slate-800 p-3 rounded-md overflow-x-auto">
                                                                                     {children}
                                                                                 </pre>
                                                                             ),
                                                                             table: ({ children }) => (
                                                                                 <div className="overflow-x-auto my-4">
-                                                                                    <table className="min-w-full divide-y divide-gray-200 border border-gray-200">
+                                                                                    <table className="min-w-full divide-y divide-slate-700 border border-slate-700">
                                                                                         {children}
                                                                                     </table>
                                                                                 </div>
                                                                             ),
-                                                                            thead: ({ children }) => <thead className="bg-gray-50">{children}</thead>,
+                                                                            thead: ({ children }) => <thead className="bg-slate-800">{children}</thead>,
                                                                             th: ({ children }) => (
-                                                                                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider border-b border-gray-200">
+                                                                                <th className="px-6 py-3 text-left text-xs font-medium text-slate-300 uppercase tracking-wider border-b border-slate-700">
                                                                                     {children}
                                                                                 </th>
                                                                             ),
-                                                                            tbody: ({ children }) => <tbody className="bg-white divide-y divide-gray-200">{children}</tbody>,
+                                                                            tbody: ({ children }) => <tbody className="bg-slate-900 divide-y divide-slate-800">{children}</tbody>,
                                                                             tr: ({ children }) => <tr>{children}</tr>,
                                                                             td: ({ children }) => (
-                                                                                <td className="px-6 py-4 whitespace-pre-wrap text-sm text-gray-500 border-b border-gray-200">
+                                                                                <td className="px-6 py-4 whitespace-pre-wrap text-sm text-slate-300 border-b border-slate-800">
                                                                                     {children}
                                                                                 </td>
                                                                             ),
@@ -858,7 +951,7 @@ ${userMessage}`
                                                                 </div>
                                                             )
                                                         ) : (
-                                                            <p className="text-gray-900 whitespace-pre-wrap m-0">
+                                                            <p className="text-slate-100 whitespace-pre-wrap m-0">
                                                                 {message.content}
                                                             </p>
                                                         )}
@@ -873,7 +966,7 @@ ${userMessage}`
                     </ScrollArea>
 
                     {/* Input Area */}
-                    <div className="border-t border-gray-200 bg-white p-2 pb-10">
+                    <div className="border-t border-slate-800/80 bg-slate-900/70 p-2 pb-10">
                         <div className="max-w-4xl mx-auto space-y-2">
                             <div className="flex flex-wrap items-center gap-2">
                                 <div className="flex items-center gap-2">
@@ -881,7 +974,7 @@ ${userMessage}`
                                         type="button"
                                         size="sm"
                                         variant={answerMode === 'think' ? 'default' : 'outline'}
-                                        className={answerMode === 'think' ? 'border border-blue-600' : 'border border-gray-300'}
+                                        className={answerMode === 'think' ? 'border border-blue-500 !bg-blue-900/40 !text-blue-100' : 'border border-slate-600 !bg-slate-800/40 !text-slate-100'}
                                         onClick={() => setAnswerMode('think')}
                                     >
                                         思考模式
@@ -890,7 +983,7 @@ ${userMessage}`
                                         type="button"
                                         size="sm"
                                         variant={answerMode === 'fast' ? 'default' : 'outline'}
-                                        className={answerMode === 'fast' ? 'border border-blue-600' : 'border border-gray-300'}
+                                        className={answerMode === 'fast' ? 'border border-blue-500 !bg-blue-900/40 !text-blue-100' : 'border border-slate-600 !bg-slate-800/40 !text-slate-100'}
                                         onClick={() => setAnswerMode('fast')}
                                     >
                                         快速模式
@@ -906,7 +999,7 @@ ${userMessage}`
                                                 type="button"
                                                 size="sm"
                                                 variant={isActive ? 'default' : 'outline'}
-                                                className={isActive ? 'border border-blue-600' : 'border border-gray-300'}
+                                                className={isActive ? 'border border-blue-500 !bg-blue-900/40 !text-blue-100' : 'border border-slate-600 !bg-slate-800/40 !text-slate-100'}
                                                 onClick={() => togglePromptAction(action.id)}
                                             >
                                                 {action.label}
@@ -919,7 +1012,7 @@ ${userMessage}`
                                     type="button"
                                     size="sm"
                                     variant="outline"
-                                    className="border border-gray-300"
+                                    className="border border-slate-600 !bg-slate-800/40 !text-slate-100"
                                     onClick={() => {}}
                                     title="暂未开放"
                                 >
@@ -934,7 +1027,7 @@ ${userMessage}`
                                     onChange={(e) => setInputValue(e.target.value)}
                                     onKeyPress={handleKeyPress}
                                     placeholder={answerMode === 'fast' ? '快速提问...' : '提出您的问题...'}
-                                    className="flex-1 h-7 resize-none"
+                                    className="flex-1 h-7 resize-none !bg-slate-900 !text-slate-100 !placeholder:text-slate-400 border border-slate-700"
                                     disabled={isLoading}
                                 />
                                 <Button
