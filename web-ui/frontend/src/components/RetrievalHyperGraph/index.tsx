@@ -261,9 +261,7 @@ const RetrievalHyperGraph = ({
           alignItems: 'center'
         }}
       >
-        <span>
-          {t('retrieval.title')} - {mode}
-        </span>
+        <span>{t('retrieval.title')}</span>
         <span style={{ fontSize: '12px' }}>
           {edgesName}: {hyperedges.length}
         </span>

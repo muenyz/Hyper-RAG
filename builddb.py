@@ -26,7 +26,7 @@ async def embedding_func(texts: list[str]):
     )
 
 if __name__ == "__main__":
-    target_dir = "web-ui/backend/hyperrag_cache/testzh"
+    target_dir = "./hyperrag_cache/狂飙"
     Path(target_dir).mkdir(parents=True, exist_ok=True)
     
     rag = HyperRAG(
@@ -38,7 +38,7 @@ if __name__ == "__main__":
         embedding_batch_num=8,
     )
 
-    raw_data_dir = Path("./raw_markdowns")
+    raw_data_dir = Path("./kb")
     files = list(raw_data_dir.glob("*.md")) + list(raw_data_dir.glob("*.txt"))
     print(f"使用模型: {LLM_MODEL}")
     print(f"Embedding 模型: {EMB_MODEL} (维度: {EMB_DIM})")
